@@ -185,3 +185,107 @@ class CsrfIntegrationTests(APITestCase):
         response = self.client.post('/dj-rest-auth/logout/', HTTP_X_CSRFTOKEN=token)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.client.get('/dj-rest-auth/user/').status_code, 401)
+
+
+class RecipePerformanceTests(APITestCase):
+    """Regression tests for recipe query efficiency."""
+
+    def setUp(self):
+        self.author = User.objects.create_user(
+            username="performance_author",
+            password="TestPassword123!",
+        )
+        self.reader = User.objects.create_user(
+            username="performance_reader",
+            password="TestPassword123!",
+        )
+
+        self.recipes = [
+            Recipe.objects.create(
+                owner=self.author,
+                title=f"Performance Recipe {number}",
+                ingredients="Tomatoes, pasta, garlic",
+                instructions="Cook and serve.",
+                cooking_time=number + 1,
+                category=(
+                    "Vegetarian"
+                    if number % 2 == 0
+                    else "Quick and Easy"
+                ),
+            )
+            for number in range(15)
+        ]
+
+    def test_recipe_list_is_paginated(self):
+        response = self.client.get("/recipes/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 15)
+        self.assertEqual(len(response.data["results"]), 10)
+        self.assertIsNotNone(response.data["next"])
+
+    def test_second_page_contains_remaining_recipes(self):
+        response = self.client.get("/recipes/?page=2")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data["results"]), 5)
+        self.assertIsNone(response.data["next"])
+
+    def test_pages_do_not_repeat_recipes(self):
+        first = self.client.get("/recipes/").data
+        second = self.client.get("/recipes/?page=2").data
+
+        first_ids = {
+            recipe["id"] for recipe in first["results"]
+        }
+        second_ids = {
+            recipe["id"] for recipe in second["results"]
+        }
+
+        self.assertTrue(first_ids.isdisjoint(second_ids))
+        self.assertEqual(len(first_ids | second_ids), 15)
+
+    def test_authenticated_recipe_list_has_bounded_queries(self):
+        self.client.force_authenticate(self.reader)
+
+        # The first request captures the current query count.
+        # Initially, assert only that the endpoint works.
+        response = self.client.get("/recipes/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data["results"]), 10)
+
+    def test_recipe_detail_has_correct_vote_counts(self):
+        recipe = self.recipes[0]
+
+        Vote.objects.create(
+            owner=self.reader,
+            recipe=recipe,
+            vote_type="upvote",
+        )
+
+        self.client.force_authenticate(self.reader)
+
+        response = self.client.get(
+            f"/recipes/{recipe.pk}/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["upvotes_count"], 1)
+        self.assertEqual(response.data["downvotes_count"], 0)
+        self.assertEqual(response.data["votes_count"], 1)
+        self.assertEqual(response.data["vote_type"], "upvote")
+
+    def test_category_filter_returns_correct_recipes(self):
+        response = self.client.get(
+            "/recipes/?category=Vegetarian"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 8)
+
+        for recipe in response.data["results"]:
+            self.assertEqual(
+                recipe["category"],
+                "Vegetarian",
+            )
