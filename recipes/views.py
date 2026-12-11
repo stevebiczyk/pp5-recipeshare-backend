@@ -1,8 +1,11 @@
-from rest_framework import generics, permissions, filters
 from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import filters, generics, permissions
+
 from pp5_backend_sb.permissions import IsOwnerOrReadOnly
-from .serializers import RecipeSerializer
+
+from .ordering import StableOrderingFilter
 from .querysets import recipe_queryset
+from .serializers import RecipeSerializer
 
 
 class RecipeList(generics.ListCreateAPIView):
@@ -13,7 +16,7 @@ class RecipeList(generics.ListCreateAPIView):
     serializer_class = RecipeSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
     filter_backends = [
-        filters.OrderingFilter,
+        StableOrderingFilter,
         filters.SearchFilter,
         DjangoFilterBackend,
     ]

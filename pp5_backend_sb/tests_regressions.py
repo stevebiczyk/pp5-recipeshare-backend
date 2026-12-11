@@ -1,5 +1,7 @@
-from django.contrib.auth.models import User
 from time import time
+
+from django.contrib.auth.models import User
+from django.utils import timezone
 from rest_framework.test import APIClient, APITestCase
 from rest_framework_simplejwt.tokens import AccessToken
 
@@ -289,3 +291,179 @@ class RecipePerformanceTests(APITestCase):
                 recipe["category"],
                 "Vegetarian",
             )
+
+    def test_equal_timestamps_use_primary_key_tiebreaker(self):
+        """Recipes with tied timestamps have deterministic ordering."""
+
+        shared_timestamp = timezone.now()
+
+        Recipe.objects.filter(
+            pk__in=[recipe.pk for recipe in self.recipes]
+        ).update(created_at=shared_timestamp)
+
+        response = self.client.get("/recipes/")
+
+        self.assertEqual(response.status_code, 200)
+
+        actual_ids = [
+            recipe["id"] for recipe in response.data["results"]
+        ]
+
+        expected_ids = sorted(
+            [recipe.pk for recipe in self.recipes],
+            reverse=True,
+        )[:10]
+
+        self.assertEqual(actual_ids, expected_ids)
+
+
+    def test_equal_timestamps_do_not_break_pagination(self):
+        """Every recipe appears exactly once across pages."""
+
+        shared_timestamp = timezone.now()
+
+        Recipe.objects.filter(
+            pk__in=[recipe.pk for recipe in self.recipes]
+        ).update(created_at=shared_timestamp)
+
+        first_response = self.client.get("/recipes/")
+        second_response = self.client.get("/recipes/?page=2")
+
+        self.assertEqual(first_response.status_code, 200)
+        self.assertEqual(second_response.status_code, 200)
+
+        first_ids = [
+            recipe["id"]
+            for recipe in first_response.data["results"]
+        ]
+        second_ids = [
+            recipe["id"]
+            for recipe in second_response.data["results"]
+        ]
+
+        expected_ids = sorted(
+            [recipe.pk for recipe in self.recipes],
+            reverse=True,
+        )
+
+        self.assertEqual(
+            first_ids + second_ids,
+            expected_ids,
+        )
+
+        self.assertEqual(len(set(first_ids + second_ids)), 15)
+
+
+    def test_requested_ordering_uses_primary_key_tiebreaker(self):
+        """All supported ordering fields resolve ties consistently."""
+
+        from django.utils import timezone
+
+        shared_timestamp = timezone.now()
+
+        Recipe.objects.filter(
+            pk__in=[recipe.pk for recipe in self.recipes]
+        ).update(
+            created_at=shared_timestamp,
+            cooking_time=20,
+        )
+
+        expected_ids = sorted(
+            [recipe.pk for recipe in self.recipes],
+            reverse=True,
+        )
+
+        ordering_fields = [
+            "votes_count",
+            "comments_count",
+            "cooking_time",
+            "created_at",
+            "current_vote_created_at",
+        ]
+
+        for field in ordering_fields:
+            for direction in ("", "-"):
+                ordering = f"{direction}{field}"
+
+                with self.subTest(ordering=ordering):
+                    actual_ids = []
+
+                    for page in (1, 2):
+                        response = self.client.get(
+                            "/recipes/",
+                            {"ordering": ordering, "page": page},
+                        )
+
+                        self.assertEqual(response.status_code, 200)
+                        actual_ids.extend(
+                            recipe["id"]
+                            for recipe in response.data["results"]
+                        )
+
+                    self.assertEqual(actual_ids, expected_ids)
+
+
+    def test_cooking_time_ordering_preserves_requested_direction(self):
+        """Tie-breaking must not override the primary sort field."""
+
+        ascending = self.client.get(
+            "/recipes/",
+            {"ordering": "cooking_time"},
+        )
+
+        descending = self.client.get(
+            "/recipes/",
+            {"ordering": "-cooking_time"},
+        )
+
+        self.assertEqual(ascending.status_code, 200)
+        self.assertEqual(descending.status_code, 200)
+
+        ascending_times = [
+            recipe["cooking_time"]
+            for recipe in ascending.data["results"]
+        ]
+
+        descending_times = [
+            recipe["cooking_time"]
+            for recipe in descending.data["results"]
+        ]
+
+        self.assertEqual(ascending_times, list(range(1, 11)))
+        self.assertEqual(descending_times, list(range(15, 5, -1)))
+
+
+    def test_multiple_ordering_fields_preserve_priority(self):
+        """Secondary user ordering takes precedence over the PK tie-breaker."""
+
+        Recipe.objects.filter(
+            pk__in=[recipe.pk for recipe in self.recipes]
+        ).update(cooking_time=20)
+
+        selected_recipe = self.recipes[0]
+        selected_recipe.cooking_time = 5
+        selected_recipe.save(update_fields=["cooking_time"])
+
+        response = self.client.get(
+            "/recipes/",
+            {"ordering": "-votes_count,cooking_time"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        actual_ids = [
+            recipe["id"] for recipe in response.data["results"]
+        ]
+
+        self.assertEqual(actual_ids[0], selected_recipe.pk)
+
+        remaining_ids = sorted(
+            [
+                recipe.pk
+                for recipe in self.recipes
+                if recipe.pk != selected_recipe.pk
+            ],
+            reverse=True,
+        )
+
+        self.assertEqual(actual_ids[1:], remaining_ids[:9])

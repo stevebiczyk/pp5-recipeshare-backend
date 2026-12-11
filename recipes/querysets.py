@@ -95,4 +95,4 @@ def recipe_queryset(user=None):
             ),
         )
 
-    return queryset.order_by("-created_at")
+    return queryset.order_by("-created_at", "-pk")
